@@ -33,16 +33,20 @@ Commandes :
 Options globales :
   -C, --dir <PATH>  Répertoire racine de la découverte (défaut : cwd)
   -j, --jobs <N>    Parallélisme (défaut : nombre de CPUs)
-  --nested          Inclure submodules / repos imbriqués (désactive le prune au 1er .git)
+  -n, --nested      Inclure submodules / repos imbriqués (désactive le prune au 1er .git)
 
 Options de status :
-  -a, --all         Afficher aussi les repos « clean » (masqués par défaut)
+  -d, --dirty       N'afficher que les repos « sales » (tous affichés par défaut)
+
+Options de run :
+  -s, --shell       Exécuter via $SHELL -ic (résout les alias shell)
 ```
 
 Décisions tranchées :
 - **Pas de fallback git** : `mgit pull` n'existe pas → utiliser `mgit run git pull`.
-- **`run` sans shell** : l'argv est exécuté tel quel dans le cwd du repo. Pour un
-  pipe/redirection : `mgit run sh -c "git log | head"`.
+- **`run` sans shell par défaut** : l'argv est exécuté tel quel dans le cwd du repo.
+  Pour un pipe/redirection : `mgit run sh -c "git log | head"`. Pour les alias
+  shell, opt-in via `-s/--shell`.
 
 ## Architecture
 
@@ -53,7 +57,7 @@ Crate binaire unique. Modules :
 | `cli`        | Parse args (clap), dispatch | `Cli::parse() -> Command` | clap |
 | `discovery`  | Trouve les repos sous root | `find_repos(root, nested) -> Vec<PathBuf>` | walkdir |
 | `status`     | État d'un repo via gix | `repo_status(path) -> RepoStatus` | gix |
-| `run`        | Exécute une cmd dans un repo | `run_in(path, argv) -> RunResult` | std::process |
+| `run`        | Exécute une cmd dans un repo | `run_in(path, argv, opts) -> RunResult` | std::process, portable-pty |
 | `output`     | Formate/imprime les résultats | `print_status(...)`, `print_run(...)` | (couleur si TTY) |
 | `main`       | Orchestration + parallélisme | — | rayon |
 
@@ -94,8 +98,9 @@ Affichage (une ligne par repo) :
 2 repos clean masqués · 5 repos, 2 dirty
 ```
 
-- **Repos clean masqués par défaut**, `-a/--all` pour tout voir.
-- Footer résumé : nombre total, nombre dirty (et nombre masqués si applicable).
+- **Tous les repos affichés par défaut** (on voit ce que mgit a détecté),
+  `-d/--dirty` pour ne garder que les sales.
+- Footer résumé : nombre total, nombre dirty (et nombre masqués si `-d`).
 - Parallélisé (rayon), `-j/--jobs`.
 
 Risque assumé : ahead/behind est le point gix le plus délicat. Mitigation :
@@ -118,6 +123,18 @@ dégradation gracieuse en `-`. Fallback documenté si gix status immature : `git
 
 - **Exit code** de `mgit` non-zéro si au moins un repo a échoué (scriptable).
 
+### Couleurs et alias (PTY)
+
+- Quand la sortie de `mgit` est un terminal, chaque commande tourne dans un
+  **pseudo-terminal** (`portable-pty`) : les outils détectent un terminal et
+  conservent leurs couleurs (git, `ls`, cargo…). En pipe, exécution classique
+  (`Command::output`), sortie brute sans couleur — propre pour les scripts.
+- Le pagineur git est neutralisé (`GIT_PAGER=cat`/`PAGER=cat`) pour ne pas bloquer
+  la capture. En mode PTY stdout/stderr sont fusionnés (un seul flux terminal).
+- **`-s/--shell`** : exécute via `$SHELL -ic "<argv joint>"` (shell interactif)
+  pour résoudre les alias et fonctions shell. Sous PTY, fonctionne aussi en zsh
+  (zle a un terminal). Les alias *git* fonctionnent déjà sans ce flag.
+
 ## Gestion d'erreurs
 
 - Pas de `unwrap` hors tests, pas de `catch` silencieux.
@@ -138,8 +155,9 @@ dégradation gracieuse en `-`. Fallback documenté si gix status immature : `git
 
 ## Stack
 
-`clap` (CLI), `gix` (git), `rayon` (parallélisme), `walkdir` (découverte),
-petite couleur conditionnelle au TTY. Édition 2021, clippy pedantic.
+`clap` (CLI), `gix` (git), `rayon` (parallélisme), `portable-pty` (couleurs/alias
+de `run`), découverte en `std::fs` (récursion manuelle), couleur conditionnelle au
+TTY. Édition 2021, clippy pedantic.
 
 ## Plan d'exécution
 
@@ -149,4 +167,4 @@ subagent-driven). Tests au fil de l'eau. Ordre indicatif :
 2. `run` + output groupé + tests.
 3. `status` via gix (branch + dirty) + output compact + tests.
 4. ahead/behind best-effort.
-5. Finitions (couleur TTY, `--all`, résumés, exit codes).
+5. Finitions (couleur TTY, `--dirty`, résumés, exit codes).
